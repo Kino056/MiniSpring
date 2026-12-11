@@ -1,0 +1,116 @@
+package edu.whu.minispring.core.aop;
+
+import edu.whu.minispring.core.annotation.Monitored;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * Creates JDK interface proxies for targets with public {@link Monitored} methods.
+ */
+public final class ProxyFactory {
+
+    private final List<MethodInterceptor> interceptors;
+
+    /**
+     * Creates the required fixed chain: logging outside timing.
+     */
+    public ProxyFactory(InvocationEventRecorder recorder) {
+        Objects.requireNonNull(recorder, "recorder must not be null");
+        this.interceptors = List.of(
+                new LoggingInterceptor(recorder),
+                new TimingInterceptor(recorder));
+    }
+
+    /**
+     * Returns the original target when it needs no enhancement; otherwise returns a JDK proxy.
+     */
+    public Object createProxyIfNeeded(Object target) {
+        Objects.requireNonNull(target, "target must not be null");
+        Class<?> targetClass = target.getClass();
+        if (!hasMonitoredPublicMethod(targetClass)) {
+            return target;
+        }
+
+        Class<?>[] interfaces = collectInterfaces(targetClass);
+        if (interfaces.length == 0) {
+            throw new AopConfigurationException(
+                    "Bean " + targetClass.getName()
+                            + " declares @Monitored methods but implements no interface for JDK proxying");
+        }
+
+        ClassLoader classLoader = targetClass.getClassLoader();
+        if (classLoader == null) {
+            classLoader = ProxyFactory.class.getClassLoader();
+        }
+        try {
+            return Proxy.newProxyInstance(classLoader, interfaces, (proxy, interfaceMethod, arguments) -> {
+                Method implementationMethod = resolveImplementationMethod(targetClass, interfaceMethod);
+                if (interfaceMethod.getDeclaringClass() == Object.class
+                        || !implementationMethod.isAnnotationPresent(Monitored.class)) {
+                    return invokeDirectly(target, implementationMethod, arguments);
+                }
+                MethodInvocation invocation = new MethodInvocation(
+                        target, implementationMethod, arguments, interceptors);
+                return invocation.proceed();
+            });
+        } catch (IllegalArgumentException exception) {
+            throw new AopConfigurationException(
+                    "Failed to create JDK proxy for bean " + targetClass.getName(), exception);
+        }
+    }
+
+    private static boolean hasMonitoredPublicMethod(Class<?> targetClass) {
+        for (Method method : targetClass.getMethods()) {
+            if (method.isAnnotationPresent(Monitored.class)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Method resolveImplementationMethod(Class<?> targetClass, Method interfaceMethod) {
+        try {
+            return targetClass.getMethod(interfaceMethod.getName(), interfaceMethod.getParameterTypes());
+        } catch (NoSuchMethodException exception) {
+            throw new AopConfigurationException(
+                    "Cannot resolve public implementation method " + interfaceMethod + " on " + targetClass.getName(),
+                    exception);
+        }
+    }
+
+    private static Object invokeDirectly(Object target, Method method, Object[] arguments) throws Throwable {
+        try {
+            return method.invoke(target, arguments == null ? new Object[0] : arguments);
+        } catch (InvocationTargetException exception) {
+            throw exception.getCause();
+        } catch (IllegalAccessException | IllegalArgumentException exception) {
+            throw new AopInvocationException("Failed to invoke target method: " + method, exception);
+        }
+    }
+
+    private static Class<?>[] collectInterfaces(Class<?> targetClass) {
+        Set<Class<?>> interfaces = new LinkedHashSet<>();
+        for (Class<?> current = targetClass; current != null; current = current.getSuperclass()) {
+            for (Class<?> interfaceType : current.getInterfaces()) {
+                addInterfaceHierarchy(interfaceType, interfaces);
+            }
+        }
+        return new ArrayList<>(interfaces).toArray(Class<?>[]::new);
+    }
+
+    private static void addInterfaceHierarchy(Class<?> interfaceType, Set<Class<?>> interfaces) {
+        if (!interfaces.add(interfaceType)) {
+            return;
+        }
+        for (Class<?> parent : interfaceType.getInterfaces()) {
+            addInterfaceHierarchy(parent, interfaces);
+        }
+    }
+}
