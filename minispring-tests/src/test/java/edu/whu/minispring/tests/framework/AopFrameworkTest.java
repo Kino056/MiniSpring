@@ -55,8 +55,11 @@ class AopFrameworkTest {
     @DisplayName("T09: unmonitored and Object methods bypass the interceptor chain")
     void unmonitoredAndObjectMethodsBypassInterceptors() {
         assertEquals("plain", proxy.plain());
-        proxy.toString();
-        proxy.hashCode();
+        assertSame(proxy, proxy);
+        assertTrue(proxy.equals(proxy));
+        assertFalse(proxy.equals(target));
+        assertEquals(System.identityHashCode(proxy), proxy.hashCode());
+        assertEquals(target.toString(), proxy.toString());
 
         assertEquals(1, target.plainCalls());
         assertTrue(recorder.snapshot().isEmpty());
@@ -98,6 +101,20 @@ class AopFrameworkTest {
         assertEquals(expectedCall, phases().subList(0, 5));
         assertEquals(expectedCall, phases().subList(5, 10));
         assertEquals(2, target.monitoredCalls());
+    }
+
+    @Test
+    @DisplayName("Invocation event snapshots are immutable and do not change after later calls")
+    void invocationEventsAreSnapshots() {
+        proxy.monitored("first");
+        List<InvocationEvent> snapshot = recorder.snapshot();
+
+        assertThrows(UnsupportedOperationException.class,
+                () -> snapshot.add(InvocationEvent.phase("unexpected", "monitored")));
+        proxy.monitored("second");
+
+        assertEquals(5, snapshot.size());
+        assertEquals(10, recorder.snapshot().size());
     }
 
     @Test
@@ -211,4 +228,3 @@ class AopFrameworkTest {
         }
     }
 }
-

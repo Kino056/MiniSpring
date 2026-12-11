@@ -68,9 +68,11 @@ class MetricsBeanFactoryTest {
 
         BeanAccessStats first = metrics.getBeanAccessStats();
         BeanAccessStats second = metrics.getBeanAccessStats();
+        assertThrows(MissingBeanException.class, () -> metrics.getBean("missing"));
 
         assertEquals(new BeanAccessStats(0, 0, 0), first);
         assertEquals(first, second);
+        assertEquals(new BeanAccessStats(1, 0, 1), metrics.getBeanAccessStats());
     }
 
     private static final class StubBeanFactory implements BeanFactory {

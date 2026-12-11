@@ -51,9 +51,11 @@ public final class ProxyFactory {
         }
         try {
             return Proxy.newProxyInstance(classLoader, interfaces, (proxy, interfaceMethod, arguments) -> {
+                if (interfaceMethod.getDeclaringClass() == Object.class) {
+                    return invokeObjectMethod(proxy, target, interfaceMethod, arguments);
+                }
                 Method implementationMethod = resolveImplementationMethod(targetClass, interfaceMethod);
-                if (interfaceMethod.getDeclaringClass() == Object.class
-                        || !implementationMethod.isAnnotationPresent(Monitored.class)) {
+                if (!implementationMethod.isAnnotationPresent(Monitored.class)) {
                     return invokeDirectly(target, implementationMethod, arguments);
                 }
                 MethodInvocation invocation = new MethodInvocation(
@@ -64,6 +66,16 @@ public final class ProxyFactory {
             throw new AopConfigurationException(
                     "Failed to create JDK proxy for bean " + targetClass.getName(), exception);
         }
+    }
+
+    private static Object invokeObjectMethod(
+            Object proxy, Object target, Method method, Object[] arguments) {
+        return switch (method.getName()) {
+            case "equals" -> proxy == arguments[0];
+            case "hashCode" -> System.identityHashCode(proxy);
+            case "toString" -> target.toString();
+            default -> throw new IllegalStateException("Unsupported Object method: " + method);
+        };
     }
 
     private static boolean hasMonitoredPublicMethod(Class<?> targetClass) {

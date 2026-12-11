@@ -34,6 +34,10 @@ public final class DefaultBeanFactory implements BeanFactory, AutoCloseable {
         registry.register(name, beanClass, scope);
     }
 
+    public void requireRegistrationState() {
+        requireState(State.NEW);
+    }
+
     public void start() {
         requireState(State.NEW);
         state = State.RUNNING;
