@@ -13,6 +13,7 @@
 
     <modules>
         <module>minispring-core</module>
+        <module>demo-library</module>
         <module>minispring-tests</module>
     </modules>
 
