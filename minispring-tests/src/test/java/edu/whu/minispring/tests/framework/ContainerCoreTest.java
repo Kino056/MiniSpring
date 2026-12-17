@@ -5,6 +5,7 @@ import edu.whu.minispring.core.annotation.Destroy;
 import edu.whu.minispring.core.annotation.Init;
 import edu.whu.minispring.core.annotation.Monitored;
 import edu.whu.minispring.core.annotation.Qualifier;
+import edu.whu.minispring.core.aop.AopConfigurationException;
 import edu.whu.minispring.core.aop.InvocationEvent;
 import edu.whu.minispring.core.factory.BeanAccessStats;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,7 @@ import java.util.List;
 import static edu.whu.minispring.core.scope.ScopeType.PROTOTYPE;
 import static edu.whu.minispring.core.scope.ScopeType.SINGLETON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -184,6 +186,130 @@ class ContainerCoreTest {
             Trace trace = context.getBean(Trace.class);
             context.close();
             assertEquals(List.of("init monitored", "destroy monitored"), trace.events);
+        }
+    }
+
+    @Test
+    void invokesBothInterfaceMethodsOnPackagePrivateBean() {
+        try (MiniApplicationContext context = new MiniApplicationContext()) {
+            context.register("trace", Trace.class, SINGLETON);
+            context.register("packageSender", PackageSender.class, SINGLETON);
+            context.start();
+
+            MessageOperations sender = context.getBean(MessageOperations.class);
+            assertEquals("sent:venue", sender.send("venue"));
+            assertEquals("ready", sender.status());
+            assertEquals(List.of("send:venue", "status"), context.getBean(Trace.class).events);
+            assertEquals(List.of("log-enter", "timer-start", "timer-end", "log-exit"),
+                    context.getInvocationEvents().stream().map(InvocationEvent::phase).toList());
+            assertTrue(context.getInvocationEvents().stream().allMatch(event -> event.methodName().equals("send")));
+        }
+    }
+
+    @Test
+    void rejectsMissingProxyInterfaceBeforeConstructingBean() {
+        try (MiniApplicationContext context = new MiniApplicationContext()) {
+            context.register("trace", Trace.class, SINGLETON);
+            context.register("noInterface", NoInterfaceBean.class, SINGLETON);
+            context.start();
+
+            Trace trace = context.getBean(Trace.class);
+            AopConfigurationException error = assertThrows(
+                    AopConfigurationException.class, () -> context.getBean("noInterface"));
+            assertTrue(error.getMessage().contains("implements no interface"));
+            assertEquals(List.of(), trace.events);
+            context.close();
+            assertEquals(List.of(), trace.events);
+        }
+    }
+
+    @Test
+    void cleansUpInitializedSingletonWhenJdkProxyCreationFails() {
+        try (MiniApplicationContext context = new MiniApplicationContext()) {
+            context.register("trace", Trace.class, SINGLETON);
+            context.register("sealedProxy", SealedProxyBean.class, SINGLETON);
+            context.start();
+
+            Trace trace = context.getBean(Trace.class);
+            for (int attempt = 0; attempt < 2; attempt++) {
+                AopConfigurationException error = assertThrows(
+                        AopConfigurationException.class, () -> context.getBean("sealedProxy"));
+                assertInstanceOf(IllegalArgumentException.class, error.getCause());
+                assertEquals(1, error.getSuppressed().length);
+                assertEquals("cleanup failed", error.getSuppressed()[0].getCause().getMessage());
+            }
+            List<String> expected = List.of("construct proxy", "init proxy", "destroy proxy",
+                    "construct proxy", "init proxy", "destroy proxy");
+            assertEquals(expected, trace.events);
+            context.close();
+            assertEquals(expected, trace.events);
+        }
+    }
+
+    public interface MessageOperations {
+        String send(String value);
+
+        String status();
+    }
+
+    static final class PackageSender implements MessageOperations {
+        private final Trace trace;
+
+        public PackageSender(Trace trace) {
+            this.trace = trace;
+        }
+
+        @Override
+        @Monitored
+        public String send(String value) {
+            trace.events.add("send:" + value);
+            return "sent:" + value;
+        }
+
+        @Override
+        public String status() {
+            trace.events.add("status");
+            return "ready";
+        }
+    }
+
+    public sealed interface SealedOperations permits SealedProxyBean {
+        void execute();
+    }
+
+    public abstract static class ProxyLifecycleBean {
+        private final Trace trace;
+
+        protected ProxyLifecycleBean(Trace trace) {
+            this.trace = trace;
+            trace.events.add("construct proxy");
+        }
+
+        @Init
+        public void init() {
+            trace.events.add("init proxy");
+        }
+
+        @Monitored
+        public void execute() {
+        }
+
+        @Destroy
+        public void destroy() {
+            trace.events.add("destroy proxy");
+            throw new IllegalStateException("cleanup failed");
+        }
+    }
+
+    public static final class NoInterfaceBean extends ProxyLifecycleBean {
+        public NoInterfaceBean(Trace trace) {
+            super(trace);
+        }
+    }
+
+    public static final class SealedProxyBean extends ProxyLifecycleBean implements SealedOperations {
+        public SealedProxyBean(Trace trace) {
+            super(trace);
         }
     }
 
