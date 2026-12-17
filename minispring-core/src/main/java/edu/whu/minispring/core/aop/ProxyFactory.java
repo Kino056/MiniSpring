@@ -2,7 +2,6 @@ package edu.whu.minispring.core.aop;
 
 import edu.whu.minispring.core.annotation.Monitored;
 
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -10,6 +9,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * Creates JDK interface proxies for targets with public {@link Monitored} methods.
@@ -33,9 +33,17 @@ public final class ProxyFactory {
      */
     public Object createProxyIfNeeded(Object target) {
         Objects.requireNonNull(target, "target must not be null");
-        Class<?> targetClass = target.getClass();
+        return prepareProxy(target.getClass()).apply(target);
+    }
+
+    /**
+     * Checks the bean's proxy requirements before initialization.
+     * The returned function creates the proxy once the target has been initialized.
+     */
+    public UnaryOperator<Object> prepareProxy(Class<?> targetClass) {
+        Objects.requireNonNull(targetClass, "targetClass must not be null");
         if (!hasMonitoredPublicMethod(targetClass)) {
-            return target;
+            return UnaryOperator.identity();
         }
 
         Class<?>[] interfaces = collectInterfaces(targetClass);
@@ -45,6 +53,10 @@ public final class ProxyFactory {
                             + " declares @Monitored methods but implements no interface for JDK proxying");
         }
 
+        return target -> createProxy(target, targetClass, interfaces);
+    }
+
+    private Object createProxy(Object target, Class<?> targetClass, Class<?>[] interfaces) {
         ClassLoader classLoader = targetClass.getClassLoader();
         if (classLoader == null) {
             classLoader = ProxyFactory.class.getClassLoader();
@@ -56,7 +68,7 @@ public final class ProxyFactory {
                 }
                 Method implementationMethod = resolveImplementationMethod(targetClass, interfaceMethod);
                 if (!implementationMethod.isAnnotationPresent(Monitored.class)) {
-                    return invokeDirectly(target, implementationMethod, arguments);
+                    return MethodInvocation.invokeTarget(target, implementationMethod, arguments);
                 }
                 MethodInvocation invocation = new MethodInvocation(
                         target, implementationMethod, arguments, interceptors);
@@ -94,16 +106,6 @@ public final class ProxyFactory {
             throw new AopConfigurationException(
                     "Cannot resolve public implementation method " + interfaceMethod + " on " + targetClass.getName(),
                     exception);
-        }
-    }
-
-    private static Object invokeDirectly(Object target, Method method, Object[] arguments) throws Throwable {
-        try {
-            return method.invoke(target, arguments == null ? new Object[0] : arguments);
-        } catch (InvocationTargetException exception) {
-            throw exception.getCause();
-        } catch (IllegalAccessException | IllegalArgumentException exception) {
-            throw new AopInvocationException("Failed to invoke target method: " + method, exception);
         }
     }
 

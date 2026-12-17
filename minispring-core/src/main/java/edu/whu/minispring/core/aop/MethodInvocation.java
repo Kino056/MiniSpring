@@ -2,6 +2,7 @@ package edu.whu.minispring.core.aop;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.List;
 import java.util.Objects;
 
@@ -38,11 +39,20 @@ public final class MethodInvocation {
             throw new IllegalStateException("Target method has already been invoked: " + method);
         }
         targetInvoked = true;
+        return invokeTarget(target, method, arguments);
+    }
+
+    static Object invokeTarget(Object target, Method method, Object[] arguments) throws Throwable {
+        Object receiver = Modifier.isStatic(method.getModifiers()) ? null : target;
         try {
-            return method.invoke(target, arguments);
+            // A public method can be declared on a package-private implementation.
+            if (!method.canAccess(receiver)) {
+                method.trySetAccessible();
+            }
+            return method.invoke(receiver, arguments);
         } catch (InvocationTargetException exception) {
             throw exception.getCause();
-        } catch (IllegalAccessException | IllegalArgumentException exception) {
+        } catch (IllegalAccessException | IllegalArgumentException | SecurityException exception) {
             throw new AopInvocationException("Failed to invoke target method: " + method, exception);
         }
     }
